@@ -325,6 +325,61 @@ enum WorkoutName {
     }
 }
 
+// MARK: - Workout intervals, heart-rate zones and routes
+
+enum WorkoutMath {
+    /// One reading taken during a workout. `end == start` for a reading with no length.
+    struct Reading {
+        var start: Date
+        var end: Date
+        var value: Double
+    }
+
+    /// Lower bounds of zones 2...5 as a share of maximum heart rate.
+    static let zoneBounds = [0.6, 0.7, 0.8, 0.9]
+
+    /// Seconds in zones 1...5, for readings sorted by start. Zones are shares of the heart-rate
+    /// reserve (resting to maximum), the way a Watch sets them by default; with no resting
+    /// rate (0) they are shares of the maximum. A reading with no length counts until the next
+    /// one, but at most `gap` seconds: a Watch reads every few seconds, and a longer silence is
+    /// a dropout, not time spent at that heart rate.
+    static func zoneSeconds(_ readings: [Reading], maxHR: Double, restingHR: Double = 0, gap: TimeInterval = 30) -> [Double] {
+        var out = [Double](repeating: 0, count: zoneBounds.count + 1)
+        for (i, r) in readings.enumerated() {
+            var seconds = r.end.timeIntervalSince(r.start)
+            if seconds <= 0 { seconds = i + 1 < readings.count ? min(readings[i + 1].start.timeIntervalSince(r.start), gap) : 0 }
+            out[zoneBounds.filter { r.value >= restingHR + $0 * (maxHR - restingHR) }.count] += max(0, seconds)
+        }
+        return out
+    }
+
+    /// Mean and highest of the readings that start inside `interval`, nil when none does.
+    static func average(_ readings: [Reading], in interval: DateInterval) -> (average: Double, max: Double)? {
+        let values = readings.filter { $0.start >= interval.start && $0.start < interval.end }.map(\.value)
+        guard let highest = values.max() else { return nil }
+        return (values.reduce(0, +) / Double(values.count), highest)
+    }
+
+    /// Total of the readings inside `interval`; one that straddles an edge counts by the share
+    /// of its length inside (a distance sample covers a stretch of time, not an instant).
+    static func sum(_ readings: [Reading], in interval: DateInterval) -> Double {
+        readings.reduce(0) { total, r in
+            let length = r.end.timeIntervalSince(r.start)
+            if length <= 0 { return total + (r.start >= interval.start && r.start < interval.end ? r.value : 0) }
+            let overlap = min(r.end, interval.end).timeIntervalSince(max(r.start, interval.start))
+            return total + (overlap > 0 ? r.value * overlap / length : 0)
+        }
+    }
+
+    /// Which route points to keep: the first, then each one at least `every` seconds after the
+    /// last kept. A Watch records one a second; all of them would fill a spreadsheet in months.
+    static func thin(_ times: [Date], every: TimeInterval = 10) -> [Int] {
+        var kept: [Int] = []
+        for (i, t) in times.enumerated() where kept.last.map({ t.timeIntervalSince(times[$0]) >= every }) ?? true { kept.append(i) }
+        return kept
+    }
+}
+
 // MARK: - Date keys in the Daily tab's column A
 
 enum DateKeys {
@@ -467,6 +522,12 @@ enum SheetSchema {
         SheetTabs.daily: Set(1...15),        // Steps through VO2 max
         SheetTabs.workouts: [3, 4, 5],       // Duration, Active energy, Distance
         SheetTabs.sleepStages: [4],          // Duration (min)
+        SheetTabs.allData: [2, 4, 5],        // Value, Min, Max
+        SheetTabs.workoutDetails: [4, 6, 7], // Value, Min, Max
+        SheetTabs.workoutIntervals: [4, 6, 7, 8, 9, 10],   // No., Duration through Max HR
+        SheetTabs.workoutRoutes: [2, 3, 4, 5],             // Latitude through Speed
+        SheetTabs.records: [4],                            // Value
+        SheetTabs.workoutHeartRate: [2],                   // Heart rate
     ]
 }
 

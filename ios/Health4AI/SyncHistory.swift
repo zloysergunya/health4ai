@@ -224,6 +224,10 @@ enum SheetsCountLines {
     static let days = "Days written to your sheet"
     static let workouts = "Workouts added"
     static let sleepRecords = "Sleep records added"
+    static let allDataRows = "All data rows written"
+    static let routePoints = "Route points added"
+    static let records = "Records added"
+    static let heartReadings = "Workout heart-rate readings added"
     /// Days with a cell HealthKit refused to read (written blank); the Sheets card names them.
     static let unreadDays = "Days with cells HealthKit could not read"
 
@@ -234,6 +238,10 @@ enum SheetsCountLines {
         var out = [line(days, "day written", "days written")]
         if let n = counts[workouts], n > 0 { out.append(line(n, "workout added", "workouts added")) }
         if let n = counts[sleepRecords], n > 0 { out.append(line(n, "sleep record added", "sleep records added")) }
+        if let n = counts[allDataRows], n > 0 { out.append(line(n, "All data row written", "All data rows written")) }
+        if let n = counts[records], n > 0 { out.append(line(n, "record added", "records added")) }
+        if let n = counts[heartReadings], n > 0 { out.append(line(n, "workout heart-rate reading added", "workout heart-rate readings added")) }
+        if let n = counts[routePoints], n > 0 { out.append(line(n, "route point added", "route points added")) }
         if let n = counts[unreadDays], n > 0 {
             out.append(line(n, "day with cells HealthKit could not read (left blank)", "days with cells HealthKit could not read (left blank)"))
         }

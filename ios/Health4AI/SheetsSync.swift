@@ -37,6 +37,21 @@ enum SheetTabs {
     static let workouts = "Workouts"
     static let about = "About"
     static let sleepStages = "Sleep stages"
+    static let allData = "All data"
+    static let workoutDetails = "Workout details"
+    static let workoutIntervals = "Workout intervals"
+    static let workoutRoutes = "Workout routes"
+    static let records = "Records"
+    static let workoutHeartRate = "Workout heart rate"
+
+    /// How wide each tab of the All data, routes and heart-rate choices is made. A new tab is
+    /// 26 columns wide by default and every row costs all of them against the spreadsheet's
+    /// 10 million cells, so a 9-column tab made 26 wide runs out three times sooner.
+    static let columnCount: [String: Int] = [
+        allData: AllDataLayout.header.count, workoutDetails: WorkoutDetailLayout.header.count,
+        workoutIntervals: WorkoutIntervalLayout.header.count, workoutRoutes: RouteLayout.header.count,
+        records: RecordLayout.header.count, workoutHeartRate: WorkoutHeartLayout.header.count, profile: 2]
+    static let profile = "Profile"
 
     /// "'Sleep stages'!A2:A". A tab name with a space must be quoted in A1 notation; the
     /// quotes are harmless on the others, but they are left bare to keep existing ranges as-is.
@@ -87,6 +102,11 @@ struct SheetsPassResult {
     var daysWritten: Int
     var workoutsAdded: Int
     var sleepStagesAdded = 0
+    /// All data tab rows written this pass (new ones, and recent days rewritten in place).
+    var allDataRows = 0
+    var routePointsAdded = 0
+    var recordsAdded = 0
+    var heartReadingsAdded = 0
     /// Column label -> day keys HealthKit could not read this pass. Those cells are written
     /// blank, and the About tab says blank means no data, so this must reach the person.
     var unreadCells: [String: [String]] = [:]
@@ -128,6 +148,9 @@ struct SaveChoiceFlags {
     var workouts: Bool
     var sleepStages: Bool
     var workoutsCatchUp: Bool
+    var allData = false
+    var routes = false
+    var workoutHeartRate = false
 }
 
 /// The two fields of the saved sheet state that sequencing reads and advances.
@@ -140,6 +163,14 @@ struct SheetsProgress: Equatable {
     /// apart from `lastWrittenDay` because the tab can be switched on long after the sheet
     /// was made, and only advances while it is on, so switching it back on fills the gap.
     var sleepStagesThrough: String?
+    /// Last day fully written to the All data tab; nil before its first sweep (as above).
+    var allDataThrough: String?
+    /// Last day whose workouts' routes are in the Workout routes tab; nil before its first sweep.
+    var routesThrough: String?
+    /// Last day whose records are in the Records tab; nil before its first sweep.
+    var recordsThrough: String?
+    /// Last day whose workouts' heart rate is in the Workout heart rate tab.
+    var workoutHeartThrough: String?
     /// Day keys whose Daily row has a cell HealthKit refused to read (RangeSplit). Asked again
     /// on later passes, because the refusal is a stale HealthKit cache that can clear.
     var unreadDays: [String] = []
@@ -173,6 +204,21 @@ protocol SheetsHistorySource {
     /// Sleep stages tab rows for the nights `from` through `through` (by `SleepMath.night`),
     /// each record once, ordered by start.
     func sleepStageRows(nights from: Date, through: Date) async throws -> [[String]]
+    /// The oldest sample of any type the All data tab reads, nil when there is none.
+    func oldestAllDataSample() async throws -> Date?
+    /// All data tab rows (AllDataLayout) for the days `from` through `through`: one per day
+    /// and metric that has data.
+    func allDataRows(from: Date, through: Date) async throws -> [[String]]
+    /// Workout details and Workout intervals rows for workouts that started in [from, to).
+    func workoutDetailRows(from: Date, to: Date) async throws -> WorkoutSheetRows
+    /// Workout routes tab rows (thinned GPS points) for workouts that started in [from, to).
+    func routeRows(from: Date, to: Date) async throws -> [[String]]
+    /// Workout heart rate tab rows: every heart-rate reading of workouts that started in [from, to).
+    func workoutHeartRows(from: Date, to: Date) async throws -> [[String]]
+    /// Records tab rows (RecordLayout) for records that started in [from, to).
+    func recordRows(from: Date, to: Date) async throws -> [[String]]
+    /// The Profile tab, header row first; only the header when nothing is readable.
+    func profileRows() async -> [[String]]
 }
 
 struct SheetsSyncCore {
@@ -190,6 +236,9 @@ struct SheetsSyncCore {
     /// how a pass knows where the sheet is up to.
     var saveWorkouts = true
     var saveSleepStages = false
+    var saveAllData = false
+    var saveRoutes = false
+    var saveWorkoutHeartRate = false
     /// Workouts were just switched back on: merge every workout, not only the recent days,
     /// so the ones recorded while it was off are not left out.
     var workoutsCatchUp = false
@@ -207,13 +256,27 @@ struct SheetsSyncCore {
         // Re-read now: a choice switched on while the Daily part ran (often a long first sweep)
         // is acted on in this pass, because the switch's own sync is skipped as in-flight.
         let latest = latestChoices?() ?? SaveChoiceFlags(workouts: saveWorkouts, sleepStages: saveSleepStages,
-                                                         workoutsCatchUp: workoutsCatchUp)
+                                                         workoutsCatchUp: workoutsCatchUp, allData: saveAllData,
+                                                         routes: saveRoutes, workoutHeartRate: saveWorkoutHeartRate)
         if latest.workouts && latest.workoutsCatchUp {
             result.workoutsAdded += try await addWorkouts(id: id, from: Self.historyFloor(today, calendar: calendar), today: today)
             result.workoutsCaughtUp = true
         }
         if latest.sleepStages {
             result.sleepStagesAdded = try await syncSleepStages(id: id, progress: &progress, today: today, persist: persist)
+        }
+        if latest.allData {
+            result.allDataRows = try await syncAllData(id: id, progress: &progress, today: today, persist: persist)
+            result.recordsAdded = try await syncRecords(id: id, progress: &progress, today: today, persist: persist)
+        }
+        if latest.routes {
+            result.routePointsAdded = try await syncRoutes(id: id, progress: &progress, today: today, persist: persist)
+        }
+        if latest.workoutHeartRate {
+            result.heartReadingsAdded = try await appendSweep(
+                id: id, tab: SheetTabs.workoutHeartRate, header: WorkoutHeartLayout.header, idColumn: WorkoutHeartLayout.idColumn,
+                idIndex: WorkoutHeartLayout.idIndex, through: \.workoutHeartThrough, rowCap: WorkoutHeartLayout.rowCap,
+                progress: &progress, today: today, persist: persist, rows: source.workoutHeartRows)
         }
         return result
     }
@@ -491,6 +554,219 @@ struct SheetsSyncCore {
         let parts = key.split(separator: "-").compactMap { Int($0) }
         guard parts.count == 3 else { return nil }
         return calendar.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2]))
+    }
+}
+
+// MARK: - All data tab
+
+enum AllDataLayout {
+    /// Long format, one row per day and metric, so a new Health type never moves a column.
+    /// Value is the day's total for types that add up and the average for readings; Min and
+    /// Max are filled for readings only.
+    static let header = ["Date", "Metric", "Value", "Unit", "Min", "Max", "Row ID"]
+    static let idColumn = "G"
+    static let idIndex = 6
+}
+
+enum WorkoutDetailLayout {
+    /// One row per workout and figure: everything Health recorded for it (heart rate, pace,
+    /// power, elevation, weather, ...), so a figure only some workouts have costs no column.
+    static let header = ["Date", "Start", "Workout", "Metric", "Value", "Unit", "Min", "Max", "Workout ID", "Row ID"]
+    static let idColumn = "J"
+    static let idIndex = 9
+}
+
+/// What one read of the workouts gives the two workout tabs of the All data choice.
+struct WorkoutSheetRows {
+    var details: [[String]] = []
+    var intervals: [[String]] = []
+}
+
+enum WorkoutIntervalLayout {
+    /// One row per lap, segment or activity of a workout. A Watch marks a segment at every
+    /// kilometre and every mile, so Distance says which a row is.
+    static let header = ["Date", "Start", "Workout", "Kind", "No.", "From", "Duration (min)", "Distance (m)",
+                         "Pace (min/km)", "Avg HR (bpm)", "Max HR (bpm)", "Workout ID", "Row ID"]
+    static let idColumn = "M"
+    static let idIndex = 12
+}
+
+enum RouteLayout {
+    static let header = ["Date", "Time", "Latitude", "Longitude", "Altitude (m)", "Speed (m/s)", "Workout ID", "Row ID"]
+    static let idColumn = "H"
+    static let idIndex = 7
+    static let rowCap = 200_000
+}
+
+extension SheetsSyncCore {
+    /// Writes each day's rows from the day after the last one written (less the overlap)
+    /// through today, saving progress per chunk. A (day, metric) row the tab already holds is
+    /// rewritten in place, because a day's total grows as late data arrives; a new one is
+    /// appended. Never clears a row: a metric HealthKit returns nothing for keeps what it had.
+    func syncAllData(id: String, progress: inout SheetsProgress, today: Date,
+                     persist: (SheetsProgress) -> Void) async throws -> Int {
+        let tab = SheetTabs.allData
+        let details = SheetTabs.workoutDetails
+        let intervals = SheetTabs.workoutIntervals
+        // Any tab new or deleted: sweep from the beginning (rows already there are skipped by ID).
+        // A new workout tab re-reads every workout, but the All data rows up to `held` are
+        // already in the sheet and are not rewritten: that would be one request per 800 rows.
+        var held = progress.allDataThrough.flatMap { Self.date(fromKey: $0, calendar: calendar) }
+            .map { calendar.date(byAdding: .day, value: -Self.sleepOverlapDays, to: $0)! }
+        for title in [tab, details, intervals] where try await api.ensureTab(spreadsheetId: id, title: title) {
+            progress.allDataThrough = nil
+            if title == tab { held = nil }
+        }
+        if progress.allDataThrough == nil {
+            // On every sweep from the beginning, for the reason syncSleepStages gives.
+            var header = [(range: SheetTabs.range(tab, "A1:G1"), rows: [AllDataLayout.header]),
+                          (range: SheetTabs.range(details, "A1:J1"), rows: [WorkoutDetailLayout.header]),
+                          (range: SheetTabs.range(intervals, "A1:M1"), rows: [WorkoutIntervalLayout.header])]
+            header += rebuildExtras
+            try await api.writeRanges(spreadsheetId: id, header)
+        }
+        let start: Date
+        if let through = progress.allDataThrough.flatMap({ Self.date(fromKey: $0, calendar: calendar) }) {
+            start = min(calendar.date(byAdding: .day, value: -Self.sleepOverlapDays, to: through)!, today)
+        } else {
+            guard let oldest = try await source.oldestAllDataSample() else { return 0 }
+            start = min(max(calendar.startOfDay(for: oldest), Self.historyFloor(today, calendar: calendar)), today)
+        }
+
+        // Where each row from `start` down sits, by its Row ID.
+        let dates = try await api.readDateColumn(spreadsheetId: id, range: SheetTabs.range(tab, "A2:A"))
+        var rowFor: [String: Int] = [:]
+        if let first = SleepStageLayout.firstRow(nights: dates, onOrAfter: DayKey.string(for: start, calendar: calendar)) {
+            let col = AllDataLayout.idColumn
+            let ids = try await api.readColumn(spreadsheetId: id, range: SheetTabs.range(tab, "\(col)\(first):\(col)"))
+            for (i, key) in ids.enumerated() where !key.isEmpty && rowFor[key] == nil { rowFor[key] = first + i }
+        }
+
+        // The profile is a handful of facts, not history: rewritten whole on every pass.
+        let profile = await source.profileRows()
+        if profile.count > 1 {
+            _ = try await api.ensureTab(spreadsheetId: id, title: SheetTabs.profile)
+            try await api.writeRanges(spreadsheetId: id, [(SheetTabs.range(SheetTabs.profile, "A1:B\(profile.count)"), profile)])
+        }
+        let detailIds = SheetTabs.range(details, "\(WorkoutDetailLayout.idColumn)2:\(WorkoutDetailLayout.idColumn)")
+        var knownDetails = Set(try await api.readColumn(spreadsheetId: id, range: detailIds))
+        let intervalIds = SheetTabs.range(intervals, "\(WorkoutIntervalLayout.idColumn)2:\(WorkoutIntervalLayout.idColumn)")
+        var knownIntervals = Set(try await api.readColumn(spreadsheetId: id, range: intervalIds))
+
+        var written = 0
+        var chunkStart = start
+        while chunkStart <= today {
+            try Task.checkCancellation()
+            let chunkEnd = min(calendar.date(byAdding: .day, value: Self.chunkDays - 1, to: chunkStart)!, today)
+            // A finished workout does not change, so its rows are only ever added, by Row ID.
+            let workouts = try await source.workoutDetailRows(from: chunkStart, to: calendar.date(byAdding: .day, value: 1, to: chunkEnd)!)
+            let intervalRows = workouts.intervals.filter { !knownIntervals.contains($0[WorkoutIntervalLayout.idIndex]) }
+            try await appendInPieces(id: id, range: SheetTabs.range(intervals, "A:M"), rows: intervalRows,
+                                     ids: (range: intervalIds, index: WorkoutIntervalLayout.idIndex))
+            knownIntervals.formUnion(intervalRows.map { $0[WorkoutIntervalLayout.idIndex] })
+            let workoutRows = workouts.details.filter { !knownDetails.contains($0[WorkoutDetailLayout.idIndex]) }
+            try await appendInPieces(id: id, range: SheetTabs.range(details, "A:J"), rows: workoutRows,
+                                     ids: (range: detailIds, index: WorkoutDetailLayout.idIndex))
+            knownDetails.formUnion(workoutRows.map { $0[WorkoutDetailLayout.idIndex] })
+            written += workoutRows.count + intervalRows.count
+            let rows = held.map { chunkEnd < $0 } == true ? []
+                : try await source.allDataRows(from: max(chunkStart, held ?? chunkStart), through: chunkEnd)
+            let updates = rows.compactMap { row in
+                rowFor[row[AllDataLayout.idIndex]].map { (range: SheetTabs.range(tab, "A\($0):G\($0)"), rows: [row]) }
+            }
+            var i = 0
+            while i < updates.count {
+                let slice = Array(updates[i..<min(i + Self.writeChunkRows, updates.count)])
+                try await api.writeRanges(spreadsheetId: id, slice)
+                i += slice.count
+            }
+            let col = AllDataLayout.idColumn
+            try await appendInPieces(id: id, range: SheetTabs.range(tab, "A:G"),
+                                     rows: rows.filter { rowFor[$0[AllDataLayout.idIndex]] == nil },
+                                     ids: (range: SheetTabs.range(tab, "\(col)2:\(col)"), index: AllDataLayout.idIndex))
+            written += rows.count
+            progress.allDataThrough = DayKey.string(for: chunkEnd, calendar: calendar)
+            persist(progress)
+            chunkStart = calendar.date(byAdding: .day, value: 1, to: chunkEnd)!
+        }
+        return written
+    }
+}
+
+// MARK: - Append-only tabs: Workout routes and Records
+
+enum RecordLayout {
+    /// One row per record Health holds, for every type that is not too dense to list.
+    static let header = ["Date", "Start", "End", "Metric", "Value", "Unit", "Detail", "Source", "Record ID"]
+    static let idColumn = "I"
+    static let idIndex = 8
+    /// Rows the tab may grow to. A spreadsheet holds 10 million cells in all; this leaves
+    /// room for every other tab.
+    static let rowCap = 300_000
+}
+
+enum WorkoutHeartLayout {
+    /// Each heart-rate reading taken during a workout (a Watch takes one about every 5 s).
+    static let header = ["Date", "Time", "Heart rate (bpm)", "Workout ID", "Record ID"]
+    static let idColumn = "E"
+    static let idIndex = 4
+    static let rowCap = 600_000
+}
+
+extension SheetsSyncCore {
+    /// A tab that only ever gains rows, each with an ID: sweeps from the last day written
+    /// (less the overlap, since a Watch can hand data over late) through today, appends the
+    /// rows whose ID the tab does not hold, and saves progress per chunk. `rows` gets [from, to).
+    func appendSweep(id: String, tab: String, header: [String], idColumn col: String, idIndex: Int,
+                             through: WritableKeyPath<SheetsProgress, String?>, rowCap: Int = .max,
+                             progress: inout SheetsProgress, today: Date, persist: (SheetsProgress) -> Void,
+                             rows: (Date, Date) async throws -> [[String]]) async throws -> Int {
+        if try await api.ensureTab(spreadsheetId: id, title: tab) { progress[keyPath: through] = nil }
+        if progress[keyPath: through] == nil {
+            var first = [(range: SheetTabs.range(tab, "A1:\(col)1"), rows: [header])]
+            first += rebuildExtras
+            try await api.writeRanges(spreadsheetId: id, first)
+        }
+        let start = progress[keyPath: through].flatMap { Self.date(fromKey: $0, calendar: calendar) }
+            .map { min(calendar.date(byAdding: .day, value: -Self.sleepOverlapDays, to: $0)!, today) }
+            ?? Self.historyFloor(today, calendar: calendar)
+
+        let dates = try await api.readDateColumn(spreadsheetId: id, range: SheetTabs.range(tab, "A2:A"))
+        var known = Set<String>()
+        if let row = SleepStageLayout.firstRow(nights: dates, onOrAfter: DayKey.string(for: start, calendar: calendar)) {
+            known = Set(try await api.readColumn(spreadsheetId: id, range: SheetTabs.range(tab, "\(col)\(row):\(col)")))
+        }
+        var added = 0
+        var chunkStart = start
+        // Full: stop quietly, without advancing, so nothing is marked written that was not.
+        while chunkStart <= today, dates.count + added < rowCap {
+            try Task.checkCancellation()
+            let chunkEnd = min(calendar.date(byAdding: .day, value: Self.chunkDays - 1, to: chunkStart)!, today)
+            let fresh = try await rows(chunkStart, calendar.date(byAdding: .day, value: 1, to: chunkEnd)!)
+                .filter { !known.contains($0[idIndex]) }
+            try await appendInPieces(id: id, range: SheetTabs.range(tab, "A:\(col)"), rows: fresh,
+                                     ids: (range: SheetTabs.range(tab, "\(col)2:\(col)"), index: idIndex))
+            known.formUnion(fresh.map { $0[idIndex] })
+            added += fresh.count
+            progress[keyPath: through] = DayKey.string(for: chunkEnd, calendar: calendar)
+            persist(progress)
+            chunkStart = calendar.date(byAdding: .day, value: 1, to: chunkEnd)!
+        }
+        return added
+    }
+
+    func syncRoutes(id: String, progress: inout SheetsProgress, today: Date,
+                    persist: (SheetsProgress) -> Void) async throws -> Int {
+        try await appendSweep(id: id, tab: SheetTabs.workoutRoutes, header: RouteLayout.header, idColumn: RouteLayout.idColumn,
+                              idIndex: RouteLayout.idIndex, through: \.routesThrough, rowCap: RouteLayout.rowCap,
+                              progress: &progress, today: today, persist: persist, rows: source.routeRows)
+    }
+
+    func syncRecords(id: String, progress: inout SheetsProgress, today: Date,
+                     persist: (SheetsProgress) -> Void) async throws -> Int {
+        try await appendSweep(id: id, tab: SheetTabs.records, header: RecordLayout.header, idColumn: RecordLayout.idColumn,
+                              idIndex: RecordLayout.idIndex, through: \.recordsThrough, rowCap: RecordLayout.rowCap,
+                              progress: &progress, today: today, persist: persist, rows: source.recordRows)
     }
 }
 #endif

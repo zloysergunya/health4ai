@@ -205,7 +205,7 @@ struct SheetsConnectSection: View {
             Task { @MainActor in
                 defer { working = false }
                 do {
-                    try await HealthKitManager.shared.requestAuthorization(adding: DailySummaryBuilder.readTypes)
+                    try await HealthKitManager.shared.requestAuthorization(adding: DailySummaryBuilder.requiredTypes)
                     syncState.sheetsNeedsAttention = nil
                     SyncEngine.shared.performForegroundSync(trigger: .manual)
                 } catch {
@@ -221,7 +221,7 @@ struct SheetsConnectSection: View {
         Task { @MainActor in
             defer { working = false }
             do {
-                try await HealthKitManager.shared.requestAuthorization(adding: DailySummaryBuilder.readTypes)
+                try await HealthKitManager.shared.requestAuthorization(adding: DailySummaryBuilder.requiredTypes)
                 try await coordinator.signIn()
                 if !keepSheet { SheetsDestinationState.clear(); HistoryFound.clear() }
                 syncState.sheetsNeedsAttention = nil
@@ -266,10 +266,13 @@ struct SheetsSaveChoicesSection: View {
             LabeledContent("Daily summary", value: "Always saved")
             toggle("Workouts", \.workouts)
             toggle("Sleep stages", \.sleepStages)
+            toggle("All other Health data", \.allData)
+            toggle("Workout heart rate", \.workoutHeartRate)
+            toggle("Workout routes (GPS)", \.routes)
         } header: {
             Text("What to save")
         } footer: {
-            Text("Sleep stages adds a tab with each stretch of sleep and its stage: in bed, awake, core, deep or REM. Turning something off stops new rows; nothing already in your sheet is removed.")
+            Text("Sleep stages adds a tab with each stretch of sleep and its stage: in bed, awake, core, deep or REM. All other Health data adds tabs with a daily figure for everything else in Health you allow, the individual records, every figure of each workout, and your Health profile with your medications. That can include sensitive data such as your date of birth, nutrition, symptoms, state of mind and reproductive health. Workout heart rate adds a tab with every heart-rate reading taken during your workouts. Workout routes adds a tab with where each workout went, one GPS point about every 10 seconds; anyone you share the sheet with can see those places. Turning something off stops new rows; nothing already in your sheet is removed.")
         }
     }
 
@@ -311,7 +314,20 @@ struct SheetsSaveChoicesSection: View {
                 updated.save()
                 choices = updated
                 // Fill the newly chosen tab now rather than at the next background sync.
-                if on { fill(title, key) } else { filling[title] = nil }
+                guard on else { filling[title] = nil; return }
+                guard key == \.allData || key == \.routes else { fill(title, key); return }
+                // These tabs read types never asked for: ask now, with the person here.
+                // Refused or failed, the pass raises "Allow Health access" instead.
+                Task { @MainActor in
+                    try? await HealthKitManager.shared.requestAuthorization(adding: DailySummaryBuilder.requiredTypes)
+                    // Medications and prescriptions are chosen one by one, on their own sheets.
+                    if key == \.allData {
+                        for type in DailySummaryBuilder.perObjectTypes {
+                            try? await HealthKitManager.shared.store.requestPerObjectReadAuthorization(for: type, predicate: nil)
+                        }
+                    }
+                    fill(title, key)
+                }
             }
         )
     }

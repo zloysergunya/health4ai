@@ -790,7 +790,7 @@ struct HomeView: View {
                 // In Sheets mode also ask for what the sheet reads, so this one tap clears the
                 // Sheet card's "Allow Health access" too, instead of leaving a second prompt.
                 #if H4A_SHEETS
-                let extra = syncState.connectionType == .googleSheets ? DailySummaryBuilder.readTypes : []
+                let extra = syncState.connectionType == .googleSheets ? DailySummaryBuilder.requiredTypes : []
                 try await HealthKitManager.shared.requestAuthorization(scope: scope, adding: extra)
                 #else
                 try await HealthKitManager.shared.requestAuthorization(scope: scope)

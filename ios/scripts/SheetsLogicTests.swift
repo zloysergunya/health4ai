@@ -188,6 +188,31 @@ check(json("Workouts!A:H", [["2026-09-28", "07:00", "Running", "30", "250", "5.2
 check(json("Workouts!C5", [["Running"]]) == #"[["Running"]]"#, "payload_workout_type_fix_stays_text")
 check(json("'Sleep stages'!A:G", [["2026-09-28", "Core", "2026-09-27 23:10", "2026-09-28 00:40", "90.0", "42", "sl-1"]])
       == #"[["2026-09-28","Core","2026-09-27 23:10","2026-09-28 00:40",90,"42","sl-1"]]"#, "payload_sleep_duration_is_number")
+check(json("'All data'!A:G", [["2026-09-28", "Body Fat Percentage", "0.21", "%", "0.2", "0.22", "2026-09-28 HKQuantityTypeIdentifierBodyFatPercentage"]])
+      == #"[["2026-09-28","Body Fat Percentage",0.21,"%",0.2,0.22,"2026-09-28 HKQuantityTypeIdentifierBodyFatPercentage"]]"#, "payload_all_data_numeric_columns_only")
+// Workout maths: zones, interval figures, route thinning.
+func reading(_ second: Double, _ value: Double, length: Double = 0) -> WorkoutMath.Reading {
+    let start = Date(timeIntervalSince1970: 1_700_000_000 + second)
+    return WorkoutMath.Reading(start: start, end: start.addingTimeInterval(length), value: value)
+}
+func span(_ from: Double, _ to: Double) -> DateInterval {
+    DateInterval(start: Date(timeIntervalSince1970: 1_700_000_000 + from), end: Date(timeIntervalSince1970: 1_700_000_000 + to))
+}
+// Max 200: 100 is zone 1, 120 zone 2 (60%), 150 zone 3, 170 zone 4, 180 zone 5 (90%). A point
+// reading lasts until the next, a 300 s silence is capped at 30, the last one counts nothing.
+check(WorkoutMath.zoneSeconds([reading(0, 100), reading(5, 120), reading(10, 150), reading(15, 170), reading(20, 180), reading(320, 199)], maxHR: 200)
+      == [5, 5, 5, 5, 30], "zones_bounds_and_gap_cap")
+check(WorkoutMath.zoneSeconds([reading(0, 119.9, length: 60), reading(60, 120, length: 60)], maxHR: 200) == [60, 60, 0, 0, 0], "zones_reading_with_length")
+// By reserve: resting 60, max 200 -> zone 2 starts at 60 + 0.6 * 140 = 144, zone 5 at 186.
+check(WorkoutMath.zoneSeconds([reading(0, 143, length: 10), reading(10, 144, length: 10), reading(20, 186, length: 10)], maxHR: 200, restingHR: 60)
+      == [10, 10, 0, 0, 10], "zones_by_heart_rate_reserve")
+check(WorkoutMath.average([reading(0, 100), reading(5, 140), reading(10, 180)], in: span(0, 10)).map { [$0.average, $0.max] } == [120, 140]
+      && WorkoutMath.average([reading(0, 100)], in: span(5, 10)) == nil, "interval_average_half_open")
+check(WorkoutMath.sum([reading(0, 100, length: 10), reading(10, 50, length: 10), reading(30, 7)], in: span(5, 15)) == 75
+      && WorkoutMath.sum([reading(30, 7)], in: span(30, 40)) == 7, "interval_sum_prorates_straddling_samples")
+check(WorkoutMath.thin([0, 1, 9, 10, 11, 19, 20, 45].map { Date(timeIntervalSince1970: $0) }) == [0, 3, 6, 7]
+      && WorkoutMath.thin([]) == [], "route_thinned_to_one_per_ten_seconds")
+
 check(json("About!A1:B2", [["Column", "Meaning"], ["Units", "12"]]) == #"[["Column","Meaning"],["Units","12"]]"#, "payload_about_stays_text")
 check([0.0, 7.456, -2.5, 123456.0, 0.04].allSatisfy { v in
     json("Daily!B2", [[SheetCell.number(v, decimals: 2)]]).first(where: { $0 == "\"" }) == nil

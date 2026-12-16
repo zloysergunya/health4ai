@@ -26,6 +26,14 @@ struct SheetsDestinationState: Codable, Equatable {
     var accessLimitDay: String?
     /// Last night written to the Sleep stages tab (SheetsProgress.sleepStagesThrough).
     var sleepStagesThrough: String?
+    /// Last day written to the All data tab (SheetsProgress.allDataThrough).
+    var allDataThrough: String?
+    /// Last day written to the Workout routes tab (SheetsProgress.routesThrough).
+    var routesThrough: String?
+    /// Last day written to the Records tab (SheetsProgress.recordsThrough).
+    var recordsThrough: String?
+    /// Last day written to the Workout heart rate tab (SheetsProgress.workoutHeartThrough).
+    var workoutHeartThrough: String?
     /// Day keys with Daily cells HealthKit refused to read (SheetsProgress.unreadDays).
     var unreadDays: [String]?
 
@@ -50,6 +58,12 @@ struct SheetsDestinationState: Codable, Equatable {
 struct SheetsSaveChoices: Codable, Equatable {
     var workouts = true
     var sleepStages = false
+    /// Every other Health type the person has, one row per day and metric (All data tab).
+    var allData = false
+    /// GPS points of each workout (Workout routes tab). Its own choice: location is not health data.
+    var routes = false
+    /// Every heart-rate reading taken during a workout (Workout heart rate tab).
+    var workoutHeartRate = false
     /// Set when Workouts is switched back on; cleared after a pass merges every workout.
     var workoutsCatchUp = false
 
@@ -59,6 +73,9 @@ struct SheetsSaveChoices: Codable, Equatable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         workouts = try c.decodeIfPresent(Bool.self, forKey: .workouts) ?? true
         sleepStages = try c.decodeIfPresent(Bool.self, forKey: .sleepStages) ?? false
+        allData = try c.decodeIfPresent(Bool.self, forKey: .allData) ?? false
+        routes = try c.decodeIfPresent(Bool.self, forKey: .routes) ?? false
+        workoutHeartRate = try c.decodeIfPresent(Bool.self, forKey: .workoutHeartRate) ?? false
         workoutsCatchUp = try c.decodeIfPresent(Bool.self, forKey: .workoutsCatchUp) ?? false
     }
 
@@ -136,7 +153,7 @@ final class SheetsSink: @unchecked Sendable {
         guard GoogleTokenStore.shared.isSignedIn else { throw GoogleAuthError.notSignedIn }
         // A background pass cannot show the Health prompt, so an unasked type becomes an
         // attention state with an "Allow" action rather than HealthKit's raw error.
-        let status = try await store.statusForAuthorizationRequest(toShare: [], read: DailySummaryBuilder.readTypes)
+        let status = try await store.statusForAuthorizationRequest(toShare: [], read: DailySummaryBuilder.requiredTypes)
         if status == .shouldRequest { throw SheetsError.healthNotAsked }
         var state: SheetsDestinationState
         if let saved = SheetsDestinationState.load() {
@@ -157,6 +174,10 @@ final class SheetsSink: @unchecked Sendable {
                 // The Sleep stages tab was filled under the old cutoff too: sweep it again from
                 // the oldest record (the record-ID check keeps what is already there).
                 state.sleepStagesThrough = nil
+                state.allDataThrough = nil
+                state.routesThrough = nil
+                state.recordsThrough = nil
+                state.workoutHeartThrough = nil
             }
             if widened || state.accessLimitDay != limitDay {
                 state.accessLimitDay = limitDay
@@ -174,14 +195,20 @@ final class SheetsSink: @unchecked Sendable {
         let choices = SheetsSaveChoices.load()
         core.saveWorkouts = choices.workouts
         core.saveSleepStages = choices.sleepStages
+        core.saveAllData = choices.allData
+        core.saveRoutes = choices.routes
+        core.saveWorkoutHeartRate = choices.workoutHeartRate
         core.workoutsCatchUp = choices.workoutsCatchUp
         core.latestChoices = {
             let c = SheetsSaveChoices.load()
-            return SaveChoiceFlags(workouts: c.workouts, sleepStages: c.sleepStages, workoutsCatchUp: c.workoutsCatchUp)
+            return SaveChoiceFlags(workouts: c.workouts, sleepStages: c.sleepStages, workoutsCatchUp: c.workoutsCatchUp,
+                                   allData: c.allData, routes: c.routes, workoutHeartRate: c.workoutHeartRate)
         }
         var progress = SheetsProgress(lastWrittenDay: state.lastWrittenDay, historyVersion: state.historyVersion,
                                       rebuildNotBefore: state.rebuildNotBefore,
                                       sleepStagesThrough: state.sleepStagesThrough,
+                                      allDataThrough: state.allDataThrough, routesThrough: state.routesThrough,
+                                      recordsThrough: state.recordsThrough, workoutHeartThrough: state.workoutHeartThrough,
                                       unreadDays: state.unreadDays ?? [])
         Self.logger.info("pass start lastWrittenDay \(progress.lastWrittenDay ?? "nil", privacy: .public) rebuildAllowed \(allowRebuild, privacy: .public)")
         let rebuildDue = allowRebuild && HistoryVersion.needsRebuild(lastWrittenDay: progress.lastWrittenDay,
@@ -196,6 +223,10 @@ final class SheetsSink: @unchecked Sendable {
                 state.historyVersion = saved.historyVersion
                 state.rebuildNotBefore = saved.rebuildNotBefore
                 state.sleepStagesThrough = saved.sleepStagesThrough
+                state.allDataThrough = saved.allDataThrough
+                state.routesThrough = saved.routesThrough
+                state.recordsThrough = saved.recordsThrough
+                state.workoutHeartThrough = saved.workoutHeartThrough
                 // Replaced the moment the refused days are filled, not at the end of the pass:
                 // a later step (workouts, sleep stages) that throws would leave the old notice.
                 if state.unreadDays != nil && saved.unreadDays.isEmpty { HistoryFound.recordOutcome(Self.unreadFilled) }
@@ -282,5 +313,16 @@ private struct BoundHistorySource: SheetsHistorySource {
     func sleepStageRows(nights from: Date, through: Date) async throws -> [[String]] {
         try await builder.sleepStageRows(nights: from, through: through)
     }
+    func oldestAllDataSample() async throws -> Date? { try await builder.oldestAllDataSample() }
+    func allDataRows(from: Date, through: Date) async throws -> [[String]] {
+        try await builder.allDataRows(from: from, through: through)
+    }
+    func workoutDetailRows(from: Date, to: Date) async throws -> WorkoutSheetRows {
+        try await builder.workoutDetailRows(from: from, to: to)
+    }
+    func routeRows(from: Date, to: Date) async throws -> [[String]] { try await builder.routeRows(from: from, to: to) }
+    func profileRows() async -> [[String]] { await builder.profileRows() }
+    func recordRows(from: Date, to: Date) async throws -> [[String]] { try await builder.recordRows(from: from, to: to) }
+    func workoutHeartRows(from: Date, to: Date) async throws -> [[String]] { try await builder.workoutHeartRows(from: from, to: to) }
 }
 #endif

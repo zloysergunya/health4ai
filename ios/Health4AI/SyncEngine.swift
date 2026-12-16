@@ -559,7 +559,7 @@ final class SyncEngine {
             return try await sink.run(allowRebuild: allowRebuild)
         } catch SheetsError.healthNotAsked {
             let status = try await hkManager.store.statusForAuthorizationRequest(
-                toShare: [], read: DailySummaryBuilder.readTypes)
+                toShare: [], read: DailySummaryBuilder.requiredTypes)
             guard status == .unnecessary else { throw SheetsError.healthNotAsked }
             return try await sink.run(allowRebuild: allowRebuild)
         }
@@ -584,6 +584,10 @@ final class SyncEngine {
             var counts = [SheetsCountLines.days: result.daysWritten]
             if result.workoutsAdded > 0 { counts[SheetsCountLines.workouts] = result.workoutsAdded }
             if result.sleepStagesAdded > 0 { counts[SheetsCountLines.sleepRecords] = result.sleepStagesAdded }
+            if result.allDataRows > 0 { counts[SheetsCountLines.allDataRows] = result.allDataRows }
+            if result.recordsAdded > 0 { counts[SheetsCountLines.records] = result.recordsAdded }
+            if result.heartReadingsAdded > 0 { counts[SheetsCountLines.heartReadings] = result.heartReadingsAdded }
+            if result.routePointsAdded > 0 { counts[SheetsCountLines.routePoints] = result.routePointsAdded }
             if result.unreadDays > 0 { counts[SheetsCountLines.unreadDays] = result.unreadDays }
             SyncHistoryStore.shared.record(SyncHistoryEntry(trigger: trigger, counts: counts, success: true))
             return .succeeded

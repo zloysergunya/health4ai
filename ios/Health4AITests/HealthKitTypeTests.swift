@@ -20,6 +20,33 @@ final class HealthKitTypeTests: XCTestCase {
         XCTAssertEqual(HealthKitManager.unitMap[id.rawValue], .count())
     }
 
+    // The Sheets "All data" tab skips a quantity type it has no unit for, so a type added to
+    // the scope without one would silently never reach the sheet.
+    func testEveryAllDataQuantityTypeHasAUnit() {
+        let types = DailySummaryBuilder.allDataTypes
+        XCTAssertTrue(types.isDisjoint(with: DailySummaryBuilder.readTypes))
+        XCTAssertGreaterThan(types.count, 150)
+        for type in types.compactMap({ $0 as? HKQuantityType }) {
+            XCTAssertNotNil(HealthKitManager.unit(for: type), type.identifier)
+        }
+        XCTAssertEqual(HealthKitManager.unit(for: HKQuantityType(.dietaryVitaminD)), .gramUnit(with: .micro))
+    }
+
+    // HealthKit raises (it does not throw) when asked for a type that cannot be requested this
+    // way, which would crash the app on the "All other Health data" switch. Needs the HealthKit
+    // entitlement, so it is skipped in an unsigned CI build.
+    func testEverythingTheSheetRequestsCanBeRequested() async throws {
+        let types = Set<HKObjectType>(DailySummaryBuilder.allDataTypes.filter { !DailySummaryBuilder.sharedPerObject($0) })
+            .union(DailySummaryBuilder.profileTypes).union(DailySummaryBuilder.readTypes).union([HKSeriesType.workoutRoute()])
+        XCTAssertGreaterThan(types.count, 200)
+        XCTAssertFalse(DailySummaryBuilder.perObjectTypes.isEmpty)
+        do {
+            _ = try await HKHealthStore().statusForAuthorizationRequest(toShare: [], read: types)
+        } catch {
+            throw XCTSkip("HealthKit unavailable here: \(error.localizedDescription)")
+        }
+    }
+
     private func workout(events: [HKWorkoutEvent]?) -> HKWorkout {
         let start = Date(timeIntervalSince1970: 1_700_000_000)
         return HKWorkout(activityType: .running, start: start,

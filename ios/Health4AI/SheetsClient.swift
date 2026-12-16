@@ -130,18 +130,38 @@ final class SheetsClient: SheetsAPI, @unchecked Sendable {
     /// instead of every append failing on a range that no longer exists.
     func ensureTab(spreadsheetId: String, title: String) async throws -> Bool {
         var comps = URLComponents(url: Self.base.appendingPathComponent(spreadsheetId), resolvingAgainstBaseURL: false)!
-        comps.queryItems = [URLQueryItem(name: "fields", value: "sheets.properties.title")]
+        comps.queryItems = [URLQueryItem(name: "fields", value: "sheets.properties(sheetId,title,gridProperties.columnCount)")]
         let data = try await send(method: "GET", url: comps.url!, json: nil)
         struct Meta: Decodable {
-            struct Sheet: Decodable { struct Props: Decodable { let title: String }; let properties: Props }
+            struct Sheet: Decodable {
+                struct Props: Decodable {
+                    struct Grid: Decodable { let columnCount: Int }
+                    let sheetId: Int; let title: String; let gridProperties: Grid
+                }
+                let properties: Props
+            }
             let sheets: [Sheet]
         }
-        if try JSONDecoder().decode(Meta.self, from: data).sheets.contains(where: { $0.properties.title.caseInsensitiveCompare(title) == .orderedSame }) {
+        let url = Self.base.appendingPathComponent("\(spreadsheetId):batchUpdate")
+        let columns = SheetTabs.columnCount[title]
+        if let existing = try JSONDecoder().decode(Meta.self, from: data).sheets.map(\.properties)
+            .first(where: { $0.title.caseInsensitiveCompare(title) == .orderedSame }) {
+            // shortcut: trims only the untouched default width (26) that pre-release builds left
+            // on these tabs; drop this once no such sheet can exist. Columns holding anything a
+            // person put there stay: Google leaves `values` out only when the range is empty.
+            if let columns, existing.gridProperties.columnCount == 26, columns < 26 {
+                let spare = SheetTabs.range(existing.title, "\(Character(UnicodeScalar(UInt8(65 + columns))))1:Z")
+                let filled = try JSONSerialization.jsonObject(
+                    with: try await send(method: "GET", url: valuesURL(spreadsheetId, spare), json: nil)) as? [String: Any]
+                guard filled?["values"] == nil else { return false }
+                let range: [String: Any] = ["sheetId": existing.sheetId, "dimension": "COLUMNS", "startIndex": columns, "endIndex": 26]
+                _ = try await send(method: "POST", url: url, json: ["requests": [["deleteDimension": ["range": range]]]], replay: .unsafe)
+            }
             return false
         }
-        let url = Self.base.appendingPathComponent("\(spreadsheetId):batchUpdate")
-        let body: [String: Any] = ["requests": [["addSheet": ["properties": [
-            "title": title, "gridProperties": ["frozenRowCount": 1]]]]]]
+        var grid: [String: Any] = ["frozenRowCount": 1]
+        if let columns { grid["columnCount"] = columns }
+        let body: [String: Any] = ["requests": [["addSheet": ["properties": ["title": title, "gridProperties": grid]]]]]
         // .unsafe: a resent addSheet that Google already applied fails as a duplicate tab name.
         _ = try await send(method: "POST", url: url, json: body, replay: .unsafe)
         Self.logger.info("Added tab \(title, privacy: .public)")

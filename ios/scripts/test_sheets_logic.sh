@@ -149,5 +149,23 @@ mutate "append retry resends all rows" 'pending = pending.filter { !present.cont
 mutate "append 5xx not retried"        'catch let error where SheetsResponse.isServerError(error) && retries' 'catch let error where false && retries' sleep
 mutate "append retries unbounded"      'static let appendServerRetries = 2' 'static let appendServerRetries = 3' sleep
 mutate "stored keeps padding zeros"    'while out.hasSuffix("0") { out.removeLast() }' ''
+mutate "all data on by default"        'var saveAllData = false' 'var saveAllData = true' sync
+mutate "all data rows duplicated"      'rows: rows.filter { rowFor[$0[AllDataLayout.idIndex]] == nil },' 'rows: rows,' sync
+mutate "all data overlap not rewritten" 'try await api.writeRanges(spreadsheetId: id, slice)' '' sync
+mutate "all data progress never advances" 'progress.allDataThrough = DayKey.string(for: chunkEnd, calendar: calendar)' '' sync
+mutate "deleted all data tab not refilled" 'if try await api.ensureTab(spreadsheetId: id, title: details) || addedTab { progress.allDataThrough = nil }' '_ = try await api.ensureTab(spreadsheetId: id, title: details)' sync
+mutate "workout details duplicated"    '.filter { !knownDetails.contains($0[WorkoutDetailLayout.idIndex]) }' '' sync
+mutate "empty all data marked done"    'guard let oldest = try await source.oldestAllDataSample() else { return 0 }' 'guard let oldest = try await source.oldestAllDataSample() else { progress.allDataThrough = DayKey.string(for: today, calendar: calendar); return 0 }' sync
+mutate "workout intervals duplicated"  'workouts.intervals.filter { !knownIntervals.contains($0[WorkoutIntervalLayout.idIndex]) }' 'workouts.intervals' sync
+mutate "routes on by default"          'var saveRoutes = false' 'var saveRoutes = true' sync
+mutate "appended rows duplicated"      '                .filter { !known.contains($0[idIndex]) }' '' sync
+mutate "records cap ignored"           'while chunkStart <= today, dates.count + added < rowCap {' 'while chunkStart <= today {' sync
+mutate "records not written"           'result.recordsAdded = try await syncRecords(id: id, progress: &progress, today: today, persist: persist)' '' sync
+mutate "zone silence not capped"       'min(readings[i + 1].start.timeIntervalSince(r.start), gap) : 0 }' 'readings[i + 1].start.timeIntervalSince(r.start) : 0 }'
+mutate "zone bound exclusive"          'zoneBounds.filter { r.value >= restingHR + $0 * (maxHR - restingHR) }' 'zoneBounds.filter { r.value > restingHR + $0 * (maxHR - restingHR) }'
+mutate "zones ignore resting rate"     'zoneBounds.filter { r.value >= restingHR + $0 * (maxHR - restingHR) }' 'zoneBounds.filter { r.value >= $0 * maxHR }'
+mutate "workout heart rate on by default" 'var saveWorkoutHeartRate = false' 'var saveWorkoutHeartRate = true' sync
+mutate "straddling sample counted whole" 'return total + (overlap > 0 ? r.value * overlap / length : 0)' 'return total + (overlap > 0 ? r.value : 0)'
+mutate "route not thinned"             't.timeIntervalSince(times[$0]) >= every' 't.timeIntervalSince(times[$0]) >= 0'
 echo "survivors: $survivors"
 [ "$survivors" -eq 0 ]

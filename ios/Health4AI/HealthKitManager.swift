@@ -226,11 +226,11 @@ final class HealthKitManager {
     /// `adding` is for a destination that reads types outside the scope (the Sheets daily
     /// summary reads stand hours, for one).
     func requestAuthorization(scope: DataScope = HealthKitManager.selectedScope,
-                              adding extra: Set<HKSampleType> = []) async throws {
+                              adding extra: Set<HKObjectType> = []) async throws {
         guard HKHealthStore.isHealthDataAvailable() else {
             throw HKError(.errorHealthDataUnavailable)
         }
-        let readTypes = Self.sampleTypes(for: scope).union(extra)
+        let readTypes = Set<HKObjectType>(Self.sampleTypes(for: scope)).union(extra)
         try await store.requestAuthorization(toShare: [], read: readTypes)
         UserDefaults.standard.set(scope.rawValue, forKey: DataScope.storageKey)
     }
@@ -455,13 +455,7 @@ final class HealthKitManager {
         // ~1e-10, and a metric whose unit CHANGES between app versions is aggregated across
         // both units by the daily summariser. Grams is the HealthKit convention for dietary
         // mass, and every dietary identifier is now mapped explicitly below regardless.
-        let fallbackUnits: [HKUnit] = [
-            .count(), .kilocalorie(), .meter(), .gram(),
-            .percent(), .second(), .minute(), .liter(), .degreeCelsius(),
-            .millimeterOfMercury(), HKUnit(from: "count/min"),
-            HKUnit.watt(), HKUnit(from: "m/s"), HKUnit(from: "L/min")
-        ]
-        for unit in fallbackUnits {
+        for unit in Self.fallbackUnits {
             if quantity.is(compatibleWith: unit) {
                 return (quantity.doubleValue(for: unit), unit.unitString)
             }
@@ -472,6 +466,21 @@ final class HealthKitManager {
             return (0.0, "unsupported")
         }
         return (quantity.doubleValue(for: .count()), "count")
+    }
+
+    static let fallbackUnits: [HKUnit] = [
+        .count(), .kilocalorie(), .meter(), .gram(),
+        .percent(), .second(), .minute(), .liter(), .degreeCelsius(),
+        .millimeterOfMercury(), HKUnit(from: "count/min"),
+        HKUnit.watt(), HKUnit(from: "m/s"), HKUnit(from: "L/min")
+    ]
+
+    /// The unit `bestUnit` would pick for a type, known without a sample in hand (a day's
+    /// statistics need the unit up front). nil when nothing here fits the type.
+    static func unit(for type: HKQuantityType) -> HKUnit? {
+        if #available(iOS 18.0, *), type.is(compatibleWith: .appleEffortScore()) { return .appleEffortScore() }
+        if let unit = unitMap[type.identifier], type.is(compatibleWith: unit) { return unit }
+        return fallbackUnits.first { type.is(compatibleWith: $0) }
     }
 
     /// Preferred unit per quantity identifier. Every dietary type is listed explicitly:
@@ -513,6 +522,8 @@ final class HealthKitManager {
             HKQuantityTypeIdentifier.uvExposure.rawValue:                 .count(),
             HKQuantityTypeIdentifier.environmentalAudioExposure.rawValue: HKUnit(from: "dBASPL"),
             HKQuantityTypeIdentifier.headphoneAudioExposure.rawValue:     HKUnit(from: "dBASPL"),
+            HKQuantityTypeIdentifier.environmentalSoundReduction.rawValue: HKUnit(from: "dBASPL"),
+            HKQuantityTypeIdentifier.heartRateRecoveryOneMinute.rawValue: HKUnit(from: "count/min"),
             HKQuantityTypeIdentifier.dietaryEnergyConsumed.rawValue:      .kilocalorie(),
             HKQuantityTypeIdentifier.dietaryWater.rawValue:               .liter(),
             HKQuantityTypeIdentifier.dietaryCaffeine.rawValue:            .gramUnit(with: .milli),
